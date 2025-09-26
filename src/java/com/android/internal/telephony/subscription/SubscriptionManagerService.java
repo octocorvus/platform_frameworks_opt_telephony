@@ -19,6 +19,9 @@ package com.android.internal.telephony.subscription;
 import static android.content.pm.PackageManager.FEATURE_TELEPHONY_SUBSCRIPTION;
 import static android.telephony.TelephonyManager.ENABLE_FEATURE_MAPPING;
 
+import static com.android.internal.gmscompat.util.GmcTelephonyPermissionUtils.DeviceIdentifier;
+import static com.android.internal.gmscompat.util.GmcTelephonyPermissionUtils.checkGoogleAppsSpecialReadAccess;
+
 import android.Manifest;
 import android.annotation.CallbackExecutor;
 import android.annotation.ColorInt;
@@ -846,6 +849,17 @@ public class SubscriptionManagerService extends ISub.Stub {
     private SubscriptionInfo conditionallyRemoveIdentifiers(@NonNull SubscriptionInfo subInfo,
             @NonNull String callingPackage, @Nullable String callingFeatureId,
             @Nullable String message) {
+        return conditionallyRemoveIdentifiers(subInfo, callingPackage, callingFeatureId, message, false);
+    }
+
+    @NonNull
+    private SubscriptionInfo conditionallyRemoveIdentifiers(@NonNull SubscriptionInfo subInfo,
+            @NonNull String callingPackage, @Nullable String callingFeatureId,
+            @Nullable String message, boolean isGoogleAppWithAccess) {
+        if (isGoogleAppWithAccess) {
+            return subInfo;
+        }
+
         int subId = subInfo.getSubscriptionId();
         boolean hasIdentifierAccess = hasSubscriberIdentifierAccess(subId, callingPackage,
                 callingFeatureId, message, true);
@@ -1971,10 +1985,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     })
     public SubscriptionInfo getActiveSubscriptionInfo(int subId, @NonNull String callingPackage,
             @Nullable String callingFeatureId) {
-        if (!TelephonyPermissions.checkCallingOrSelfReadPhoneState(mContext, subId, callingPackage,
-                callingFeatureId, "getActiveSubscriptionInfo")) {
-            throw new SecurityException("Need READ_PHONE_STATE, READ_PRIVILEGED_PHONE_STATE, or "
-                    + "carrier privilege");
+        boolean isGoogleAppWithAccess = checkGoogleAppsSpecialReadAccess(mContext,
+                Binder.getCallingUid(), DeviceIdentifier.SUBSCRIPTION_INFO);
+        if (!isGoogleAppWithAccess) {
+            if (!TelephonyPermissions.checkCallingOrSelfReadPhoneState(mContext, subId, callingPackage,
+                    callingFeatureId, "getActiveSubscriptionInfo")) {
+                throw new SecurityException("Need READ_PHONE_STATE, READ_PRIVILEGED_PHONE_STATE, or "
+                        + "carrier privilege");
+            }
         }
 
         if (!mContext.getResources().getBoolean(
@@ -1986,7 +2004,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 .getSubscriptionInfoInternal(subId);
         if (subInfo != null && subInfo.isActive()) {
             return conditionallyRemoveIdentifiers(subInfo.toSubscriptionInfo(), callingPackage,
-                    callingFeatureId, "getActiveSubscriptionInfo");
+                    callingFeatureId, "getActiveSubscriptionInfo", isGoogleAppWithAccess);
         }
         return null;
     }
@@ -2095,18 +2113,22 @@ public class SubscriptionManagerService extends ISub.Stub {
     })
     public List<SubscriptionInfo> getActiveSubscriptionInfoList(@NonNull String callingPackage,
             @Nullable String callingFeatureId, boolean isForAllProfiles) {
-        // Check if the caller has READ_PHONE_STATE, READ_PRIVILEGED_PHONE_STATE, or carrier
-        // privilege on any active subscription. The carrier app will get full subscription infos
-        // on the subs it has carrier privilege.
-        if (!TelephonyPermissions.checkReadPhoneStateOnAnyActiveSub(mContext,
-                Binder.getCallingPid(), Binder.getCallingUid(), callingPackage, callingFeatureId,
-                "getActiveSubscriptionInfoList")) {
-            // Ideally we should avoid silent failure, but since this API has already been used by
-            // many apps and they do not expect the security exception, we return an empty list
-            // here so it's consistent with pre-U behavior.
-            loge("getActiveSubscriptionInfoList: " + callingPackage + " does not have enough "
-                    + "permission. Returning empty list here.");
-            return Collections.emptyList();
+        boolean isGoogleAppWithAccess = checkGoogleAppsSpecialReadAccess(mContext,
+                Binder.getCallingUid(), DeviceIdentifier.SUBSCRIPTION_INFO);
+        if (!isGoogleAppWithAccess) {
+            // Check if the caller has READ_PHONE_STATE, READ_PRIVILEGED_PHONE_STATE, or carrier
+            // privilege on any active subscription. The carrier app will get full subscription infos
+            // on the subs it has carrier privilege.
+            if (!TelephonyPermissions.checkReadPhoneStateOnAnyActiveSub(mContext,
+                    Binder.getCallingPid(), Binder.getCallingUid(), callingPackage, callingFeatureId,
+                    "getActiveSubscriptionInfoList")) {
+                // Ideally we should avoid silent failure, but since this API has already been used by
+                // many apps and they do not expect the security exception, we return an empty list
+                // here so it's consistent with pre-U behavior.
+                loge("getActiveSubscriptionInfoList: " + callingPackage + " does not have enough "
+                        + "permission. Returning empty list here.");
+                return Collections.emptyList();
+            }
         }
 
         if (!mContext.getResources().getBoolean(
@@ -2124,7 +2146,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 // carrier apps will get full subscription info on the subscriptions associated
                 // to them.
                 .map(subInfo -> conditionallyRemoveIdentifiers(subInfo.toSubscriptionInfo(),
-                        callingPackage, callingFeatureId, "getActiveSubscriptionInfoList"))
+                        callingPackage, callingFeatureId, "getActiveSubscriptionInfoList", isGoogleAppWithAccess))
                 .sorted(Comparator.comparing(SubscriptionInfo::getSimSlotIndex)
                         .thenComparing(SubscriptionInfo::getSubscriptionId))
                 .collect(Collectors.toList());
@@ -3853,10 +3875,12 @@ public class SubscriptionManagerService extends ISub.Stub {
     })
     public String getPhoneNumber(int subId, @PhoneNumberSource int source,
             @NonNull String callingPackage, @Nullable String callingFeatureId /* unused */) {
-        TelephonyPermissions.enforceAnyPermissionGrantedOrCarrierPrivileges(
-                mContext, subId, Binder.getCallingUid(), "getPhoneNumber",
-                Manifest.permission.READ_PHONE_NUMBERS,
-                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        if (!checkGoogleAppsSpecialReadAccess(mContext, Binder.getCallingUid(), DeviceIdentifier.PHONE_NUMBER)) {
+            TelephonyPermissions.enforceAnyPermissionGrantedOrCarrierPrivileges(
+                    mContext, subId, Binder.getCallingUid(), "getPhoneNumber",
+                    Manifest.permission.READ_PHONE_NUMBERS,
+                    Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        }
         enforceTelephonyFeatureWithException(callingPackage, "getPhoneNumber");
 
         checkPhoneNumberSource(source);
@@ -3957,10 +3981,12 @@ public class SubscriptionManagerService extends ISub.Stub {
     })
     public String getPhoneNumberFromFirstAvailableSource(int subId,
             @NonNull String callingPackage, @Nullable String callingFeatureId) {
-        TelephonyPermissions.enforceAnyPermissionGrantedOrCarrierPrivileges(
-                mContext, subId, Binder.getCallingUid(), "getPhoneNumberFromFirstAvailableSource",
-                Manifest.permission.READ_PHONE_NUMBERS,
-                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        if (!checkGoogleAppsSpecialReadAccess(mContext, Binder.getCallingUid(), DeviceIdentifier.PHONE_NUMBER)) {
+            TelephonyPermissions.enforceAnyPermissionGrantedOrCarrierPrivileges(
+                    mContext, subId, Binder.getCallingUid(), "getPhoneNumberFromFirstAvailableSource",
+                    Manifest.permission.READ_PHONE_NUMBERS,
+                    Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        }
 
         enforceTelephonyFeatureWithException(callingPackage,
                 "getPhoneNumberFromFirstAvailableSource");

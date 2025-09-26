@@ -22,6 +22,9 @@ import static android.Manifest.permission.MODIFY_PHONE_STATE;
 import static android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE;
 import static android.telephony.TelephonyManager.ENABLE_FEATURE_MAPPING;
 
+import static com.android.internal.gmscompat.util.GmcTelephonyPermissionUtils.DeviceIdentifier;
+import static com.android.internal.gmscompat.util.GmcTelephonyPermissionUtils.checkGoogleAppsSpecialReadAccess;
+
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AppOpsManager;
@@ -198,6 +201,8 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
+        boolean isGoogleAppWithAccess = checkGoogleAppsSpecialReadAccess(mContext,
+                Binder.getCallingUid(), DeviceIdentifier.SUBSCRIBER_ID);
         if (isActive) {
             return callPhoneMethodForSubIdWithReadSubscriberIdentifiersCheck(subId, callingPackage,
                     callingFeatureId, message, (phone) -> {
@@ -206,11 +211,13 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
                                 "getSubscriberIdForSubscriber");
 
                         return phone.getSubscriberId();
-                    });
+                    }, isGoogleAppWithAccess);
         } else {
-            if (!TelephonyPermissions.checkCallingOrSelfReadSubscriberIdentifiers(
-                    mContext, subId, callingPackage, callingFeatureId, message)) {
-                return null;
+            if (!isGoogleAppWithAccess) {
+                if (!TelephonyPermissions.checkCallingOrSelfReadSubscriberIdentifiers(
+                        mContext, subId, callingPackage, callingFeatureId, message)) {
+                    return null;
+                }
             }
 
             enforceTelephonyFeatureWithException(callingPackage,
@@ -264,6 +271,8 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
     // Prior to R, it also included READ_PHONE_STATE.  Maintain that for compatibility.
     public String getLine1NumberForSubscriber(int subId, String callingPackage,
             String callingFeatureId) {
+        boolean isGoogleAppWithAccess = checkGoogleAppsSpecialReadAccess(mContext,
+                Binder.getCallingUid(), DeviceIdentifier.PHONE_NUMBER);
         return callPhoneMethodForSubIdWithReadPhoneNumberCheck(
                 subId, callingPackage, callingFeatureId, "getLine1Number",
                 (phone)-> {
@@ -272,7 +281,7 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
                             "getLine1NumberForSubscriber");
 
                     return phone.getLine1Number();
-                });
+                }, isGoogleAppWithAccess);
     }
 
     public String getLine1AlphaTag(String callingPackage, String callingFeatureId) {
@@ -697,9 +706,20 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
             @Nullable String callingFeatureId, String message,
             CallPhoneMethodHelper<T> callMethodHelper,
             PermissionCheckHelper permissionCheckHelper) {
-        if (!permissionCheckHelper.checkPermission(mContext, subId, callingPackage,
-                callingFeatureId, message)) {
-            return null;
+        return callPhoneMethodWithPermissionCheck(subId, callingPackage, callingFeatureId, message,
+                callMethodHelper, permissionCheckHelper, false);
+    }
+
+    private <T> T callPhoneMethodWithPermissionCheck(int subId, String callingPackage,
+            @Nullable String callingFeatureId, String message,
+            CallPhoneMethodHelper<T> callMethodHelper,
+            PermissionCheckHelper permissionCheckHelper,
+            boolean isGoogleAppWithAccess) {
+        if (!isGoogleAppWithAccess) {
+            if (!permissionCheckHelper.checkPermission(mContext, subId, callingPackage,
+                    callingFeatureId, message)) {
+                return null;
+            }
         }
 
         final long identity = Binder.clearCallingIdentity();
@@ -739,11 +759,19 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
     private <T> T callPhoneMethodForSubIdWithReadSubscriberIdentifiersCheck(int subId,
             String callingPackage, @Nullable String callingFeatureId, String message,
             CallPhoneMethodHelper<T> callMethodHelper) {
+        return callPhoneMethodForSubIdWithReadSubscriberIdentifiersCheck(subId, callingPackage,
+                callingFeatureId, message, callMethodHelper, false);
+    }
+
+    private <T> T callPhoneMethodForSubIdWithReadSubscriberIdentifiersCheck(int subId,
+            String callingPackage, @Nullable String callingFeatureId, String message,
+            CallPhoneMethodHelper<T> callMethodHelper, boolean isGoogleAppWithAccess) {
         return callPhoneMethodWithPermissionCheck(subId, callingPackage, callingFeatureId,
                 message, callMethodHelper,
                 (aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage)->
                         TelephonyPermissions.checkCallingOrSelfReadSubscriberIdentifiers(
-                                aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage));
+                                aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage),
+                isGoogleAppWithAccess);
     }
 
     private <T> T callPhoneMethodForSubIdWithPrivilegedCheck(
@@ -767,11 +795,19 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
     private <T> T callPhoneMethodForSubIdWithReadPhoneNumberCheck(int subId, String callingPackage,
             @NonNull String callingFeatureId, String message,
             CallPhoneMethodHelper<T> callMethodHelper) {
+        return callPhoneMethodForSubIdWithReadPhoneNumberCheck(subId, callingPackage,
+                callingFeatureId, message, callMethodHelper, false);
+    }
+
+    private <T> T callPhoneMethodForSubIdWithReadPhoneNumberCheck(int subId, String callingPackage,
+            @NonNull String callingFeatureId, String message,
+            CallPhoneMethodHelper<T> callMethodHelper, boolean isGoogleAppWithAccess) {
         return callPhoneMethodWithPermissionCheck(subId, callingPackage, callingFeatureId,
                 message, callMethodHelper,
                 (aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage) ->
                         TelephonyPermissions.checkCallingOrSelfReadPhoneNumber(
-                                aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage));
+                                aContext, aSubId, aCallingPackage, aCallingFeatureId, aMessage),
+                isGoogleAppWithAccess);
     }
 
     private <T> T callPhoneMethodForPhoneIdWithReadDeviceIdentifiersCheck(int phoneId,
